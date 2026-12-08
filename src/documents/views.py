@@ -2439,11 +2439,43 @@ class SharedLinkView(View):
             return HttpResponseRedirect("/accounts/login/?sharelink_notfound=1")
         if share_link.expiration is not None and share_link.expiration < timezone.now():
             return HttpResponseRedirect("/accounts/login/?sharelink_expired=1")
+        if share_link.file_version == ShareLink.FileVersion.REDACTION:
+            return serve_redaction_share(share_link)
         return serve_file(
             doc=share_link.document,
             use_archive=share_link.file_version == "archive",
             disposition="inline",
         )
+
+
+def serve_redaction_share(share_link: ShareLink):
+    """
+    Serve the exact approved redaction copy bound to a redaction share link.
+
+    Every guard is enforced here: the source document must be live, the bound
+    copy must be approved and its file/checksum must verify.  On any failure
+    the request is redirected to the login page with a specific reason; the
+    original or archive document is never used as a fallback.
+    """
+    from documents import redaction_service
+
+    reason, copy = redaction_service.evaluate_redaction_share(share_link)
+    if reason is not None or copy is None:
+        reason_param = {
+            "revoked": "sharelink_revoked",
+            "unavailable": "sharelink_unavailable",
+        }.get(reason, "sharelink_notfound")
+        return HttpResponseRedirect(f"/accounts/login/?{reason_param}=1")
+
+    file_handle = copy.storage_path.open("rb")
+    response = FileResponse(file_handle, content_type="application/pdf")
+    filename = f"redacted-document-{share_link.document_id}-copy-{copy.pk}.pdf"
+    filename_encoded = quote(filename)
+    response["Content-Disposition"] = (
+        f"inline; filename=\"{filename}\"; filename*=utf-8''{filename_encoded}"
+    )
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 def serve_file(*, doc: Document, use_archive: bool, disposition: str):

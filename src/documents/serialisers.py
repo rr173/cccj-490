@@ -49,6 +49,7 @@ from documents.models import DocumentType
 from documents.models import MatchingModel
 from documents.models import Note
 from documents.models import PaperlessTask
+from documents.models import RedactionCopy
 from documents.models import SavedView
 from documents.models import SavedViewFilterRule
 from documents.models import ShareLink
@@ -1912,6 +1913,21 @@ class AcknowledgeTasksViewSerializer(serializers.Serializer):
 
 
 class ShareLinkSerializer(OwnedObjectSerializer):
+    redaction_copy = serializers.PrimaryKeyRelatedField(
+        queryset=RedactionCopy.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+
+    # Read-only representation of the bound redaction copy's status, so clients
+    # can tell which exact approved copy a redaction link points at.
+    redaction_copy_status = serializers.CharField(
+        source="redaction_copy.status",
+        read_only=True,
+        allow_null=True,
+    )
+    share_url = serializers.SerializerMethodField()
+
     class Meta:
         model = ShareLink
         fields = (
@@ -1921,11 +1937,177 @@ class ShareLinkSerializer(OwnedObjectSerializer):
             "slug",
             "document",
             "file_version",
+            "redaction_copy",
+            "redaction_copy_status",
+            "share_url",
         )
+
+    def get_share_url(self, obj: ShareLink) -> str:
+        return f"/share/{obj.slug}/"
+
+    def validate(self, attrs):
+        file_version = attrs.get(
+            "file_version",
+            getattr(self.instance, "file_version", None),
+        )
+        redaction_copy = attrs.get(
+            "redaction_copy",
+            getattr(self.instance, "redaction_copy", None),
+        )
+        document = attrs.get("document", getattr(self.instance, "document", None))
+
+        if file_version == ShareLink.FileVersion.REDACTION:
+            if redaction_copy is None:
+                raise serializers.ValidationError(
+                    {
+                        "redaction_copy": (
+                            "A redaction share link must be bound to an approved "
+                            "redaction copy."
+                        ),
+                    },
+                )
+            if document is not None and redaction_copy.document_id != document.pk:
+                raise serializers.ValidationError(
+                    {
+                        "redaction_copy": (
+                            "The redaction copy belongs to a different document."
+                        ),
+                    },
+                )
+            if redaction_copy.status != RedactionCopy.Status.APPROVED:
+                raise serializers.ValidationError(
+                    {
+                        "redaction_copy": (
+                            "Only an approved redaction copy can be bound to a "
+                            "share link."
+                        ),
+                    },
+                )
+        elif redaction_copy is not None:
+            raise serializers.ValidationError(
+                {
+                    "redaction_copy": (
+                        "redaction_copy may only be set when file_version is "
+                        "'redaction'."
+                    ),
+                },
+            )
+
+        return super().validate(attrs)
 
     def create(self, validated_data):
         validated_data["slug"] = get_random_string(50)
         return super().create(validated_data)
+
+
+class RedactionRectSerializer(serializers.Serializer):
+    x = serializers.FloatField(min_value=0.0, max_value=1.0)
+    y = serializers.FloatField(min_value=0.0, max_value=1.0)
+    width = serializers.FloatField(min_value=0.0, max_value=1.0)
+    height = serializers.FloatField(min_value=0.0, max_value=1.0)
+
+    def validate(self, attrs):
+        if attrs["width"] <= 0 or attrs["height"] <= 0:
+            raise serializers.ValidationError(
+                "Rectangle width and height must be positive.",
+            )
+        if (
+            attrs["x"] + attrs["width"] > 1.0 + 1e-9
+            or attrs["y"] + attrs["height"] > 1.0 + 1e-9
+        ):
+            raise serializers.ValidationError(
+                "Rectangle extends beyond the page bounds; x+width and y+height "
+                "must not exceed 1.",
+            )
+        return attrs
+
+
+class RedactionPageSelectionSerializer(serializers.Serializer):
+    page = serializers.IntegerField(min_value=1)
+    rectangles = RedactionRectSerializer(many=True, required=False, default=list)
+
+
+class RedactionPrepareSerializer(serializers.Serializer):
+    # Plain string (validated below) so the source choice set is only modelled
+    # once, on RedactionCopySerializer; this avoids duplicate OpenAPI enums.
+    source = serializers.CharField(
+        default=RedactionCopy.SourceKind.ARCHIVE,
+        help_text="Which source PDF to use: 'original' or 'archive'.",
+    )
+    pages = RedactionPageSelectionSerializer(many=True, allow_empty=False)
+
+    def validate_source(self, value: str) -> str:
+        allowed = set(RedactionCopy.SourceKind.values)
+        if value not in allowed:
+            raise serializers.ValidationError(
+                f"source must be one of {sorted(allowed)}, got {value!r}",
+            )
+        return value
+
+
+class RedactionReviewSerializer(serializers.Serializer):
+    decision = serializers.ChoiceField(choices=["approve", "reject"])
+    note = serializers.CharField(
+        max_length=500,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+
+
+class RedactionLinkBindSerializer(serializers.Serializer):
+    redaction_copy = serializers.PrimaryKeyRelatedField(
+        queryset=RedactionCopy.objects.all(),
+    )
+    expiration = serializers.DateTimeField(required=False, allow_null=True)
+
+
+class RedactionLinkSwitchSerializer(serializers.Serializer):
+    redaction_copy = serializers.PrimaryKeyRelatedField(
+        queryset=RedactionCopy.objects.all(),
+    )
+
+
+class RedactionCopySerializer(serializers.ModelSerializer):
+    prepared_by_username = serializers.CharField(
+        source="prepared_by.username",
+        read_only=True,
+        allow_null=True,
+    )
+    reviewed_by_username = serializers.CharField(
+        source="reviewed_by.username",
+        read_only=True,
+        allow_null=True,
+    )
+    preview_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = RedactionCopy
+        fields = (
+            "id",
+            "document",
+            "source_kind",
+            "source_checksum",
+            "spec",
+            "status",
+            "output_checksum",
+            "output_size",
+            "verification",
+            "error",
+            "prepared_by",
+            "prepared_by_username",
+            "reviewed_by",
+            "reviewed_by_username",
+            "reviewed_at",
+            "review_note",
+            "created",
+            "updated",
+            "preview_url",
+        )
+        read_only_fields = fields
+
+    def get_preview_url(self, obj: RedactionCopy) -> str:
+        return f"/api/documents/{obj.document_id}/redactions/{obj.pk}/preview/"
 
 
 class BulkEditObjectsSerializer(SerializerWithPerms, SetPermissionsMixin):

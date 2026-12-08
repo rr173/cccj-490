@@ -15,6 +15,14 @@ from drf_spectacular.views import SpectacularAPIView
 from drf_spectacular.views import SpectacularSwaggerView
 from rest_framework.routers import DefaultRouter
 
+from documents.redaction_views import RedactionCopyDetailView
+from documents.redaction_views import RedactionCopyListCreateView
+from documents.redaction_views import RedactionCopyPreviewView
+from documents.redaction_views import RedactionCopyReviewView
+from documents.redaction_views import RedactionCopyWithdrawView
+from documents.redaction_views import RedactionLinkListCreateView
+from documents.redaction_views import RedactionLinkRevokeView
+from documents.redaction_views import RedactionLinkSwitchView
 from documents.views import BulkDownloadView
 from documents.views import BulkEditObjectsView
 from documents.views import BulkEditView
@@ -136,6 +144,53 @@ urlpatterns = [
                                 "^selection_data/",
                                 SelectionDataView.as_view(),
                                 name="selection_data",
+                            ),
+                            # Redaction (desensitisation) workflow endpoints
+                            re_path(
+                                r"^(?P<document_pk>\d+)/redactions/$",
+                                RedactionCopyListCreateView.as_view(),
+                                name="redaction_copy_list_create",
+                            ),
+                            re_path(
+                                r"^(?P<document_pk>\d+)/redactions/"
+                                r"(?P<copy_pk>\d+)/$",
+                                RedactionCopyDetailView.as_view(),
+                                name="redaction_copy_detail",
+                            ),
+                            re_path(
+                                r"^(?P<document_pk>\d+)/redactions/"
+                                r"(?P<copy_pk>\d+)/preview/$",
+                                RedactionCopyPreviewView.as_view(),
+                                name="redaction_copy_preview",
+                            ),
+                            re_path(
+                                r"^(?P<document_pk>\d+)/redactions/"
+                                r"(?P<copy_pk>\d+)/review/$",
+                                RedactionCopyReviewView.as_view(),
+                                name="redaction_copy_review",
+                            ),
+                            re_path(
+                                r"^(?P<document_pk>\d+)/redactions/"
+                                r"(?P<copy_pk>\d+)/withdraw/$",
+                                RedactionCopyWithdrawView.as_view(),
+                                name="redaction_copy_withdraw",
+                            ),
+                            re_path(
+                                r"^(?P<document_pk>\d+)/redaction-links/$",
+                                RedactionLinkListCreateView.as_view(),
+                                name="redaction_link_list_create",
+                            ),
+                            re_path(
+                                r"^(?P<document_pk>\d+)/redaction-links/"
+                                r"(?P<link_pk>\d+)/switch/$",
+                                RedactionLinkSwitchView.as_view(),
+                                name="redaction_link_switch",
+                            ),
+                            re_path(
+                                r"^(?P<document_pk>\d+)/redaction-links/"
+                                r"(?P<link_pk>\d+)/revoke/$",
+                                RedactionLinkRevokeView.as_view(),
+                                name="redaction_link_revoke",
                             ),
                         ],
                     ),

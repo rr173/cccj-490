@@ -4,6 +4,7 @@ import ipaddress
 import logging
 import shutil
 import socket
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
@@ -26,6 +27,7 @@ from django.db import models
 from django.db.models import Q
 from django.dispatch import receiver
 from django.utils import timezone
+from django_softdelete.signals import post_soft_delete
 from filelock import FileLock
 from guardian.shortcuts import remove_perm
 
@@ -43,6 +45,7 @@ from documents.models import DocumentType
 from documents.models import MatchingModel
 from documents.models import PaperlessTask
 from documents.models import SavedView
+from documents.models import ShareLink
 from documents.models import Tag
 from documents.models import UiSettings
 from documents.models import Workflow
@@ -1494,3 +1497,37 @@ def close_connection_pool_on_worker_init(**kwargs):
     for conn in connections.all(initialized_only=True):
         if conn.alias == "default" and hasattr(conn, "pool") and conn.pool:
             conn.close_pool()
+
+
+@receiver(post_soft_delete, sender=Document)
+def detach_redaction_shares_on_document_delete(
+    sender,
+    instance: Document,
+    **kwargs,
+) -> None:
+    """
+    Keep redaction share links dead when their source document is trashed.
+
+    The django-soft-delete cascade soft-deletes every related ShareLink with
+    the document's deletion ``transaction_id``, and ``Document.restore()`` later
+    revives related rows carrying that same transaction id.  The workflow rules
+    require that restoring a document never brings back its redaction shares.
+    We therefore give the redaction links their own transaction id right after
+    the cascade, so the restore cascade skips them.  Ordinary original/archive
+    share links keep the document transaction id and follow the existing
+    delete/restore rules unchanged.
+
+    The public share view additionally re-checks the document and the bound
+    copy's approval state, so this signal is the persistence-level guarantee.
+    """
+    try:
+        ShareLink.deleted_objects.filter(
+            document=instance,
+            file_version=ShareLink.FileVersion.REDACTION,
+            transaction_id=instance.transaction_id,
+        ).update(transaction_id=uuid.uuid4())
+    except Exception:  # pragma: no cover - must never break document deletion
+        logger.exception(
+            "Failed to detach redaction share links for deleted document %s",
+            instance.pk,
+        )

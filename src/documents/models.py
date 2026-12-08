@@ -662,10 +662,186 @@ class Note(SoftDeleteModel):
         return self.note
 
 
+class RedactionCopy(SoftDeleteModel):
+    """
+    An immutable, externally shareable redacted PDF prepared from a Document.
+
+    A copy is built from one chosen source (the document original or its
+    archived PDF) and a validated page/rectangle specification.  The generated
+    PDF is stored outside the document's original/archive files and is never
+    modified afterwards: regenerating or replacing the document's archive does
+    not affect an existing copy, and every approval is bound to this exact
+    row (and its output checksum), so a review can never carry over to a copy
+    built from a changed source.
+
+    It is a SoftDeleteModel so that deleting the source document cascades the
+    soft-delete consistently; redaction *share links* are detached from the
+    document's restore transaction by the ``post_soft_delete`` handler, so
+    restoring a document never revives its redaction shares.
+    """
+
+    class SourceKind(models.TextChoices):
+        ORIGINAL = ("original", _("Original file"))
+        ARCHIVE = ("archive", _("Archived PDF"))
+
+    class Status(models.TextChoices):
+        DRAFT = ("draft", _("Awaiting review"))
+        APPROVED = ("approved", _("Approved by reviewer"))
+        REJECTED = ("rejected", _("Rejected by reviewer"))
+        WITHDRAWN = ("withdrawn", _("Approval withdrawn"))
+        FAILED = ("failed", _("Generation or verification failed"))
+
+    document = models.ForeignKey(
+        Document,
+        related_name="redaction_copies",
+        on_delete=models.CASCADE,
+        verbose_name=_("document"),
+    )
+
+    source_kind = models.CharField(
+        _("source kind"),
+        max_length=20,
+        choices=SourceKind.choices,
+        default=SourceKind.ARCHIVE,
+    )
+
+    # SHA-256 of the source PDF bytes at preparation time.  Used to detect that
+    # the underlying source was replaced/regenerated after the copy was made.
+    source_checksum = models.CharField(
+        _("source checksum"),
+        max_length=64,
+        blank=True,
+        default="",
+    )
+
+    # Normalized specification: list of {"page": 1-based int,
+    # "rectangles": [{"x","y","width","height"} normalized]}, in output order.
+    spec = models.JSONField(
+        _("redaction specification"),
+        default=list,
+        blank=True,
+    )
+
+    status = models.CharField(
+        _("status"),
+        max_length=20,
+        choices=Status.choices,
+        default=Status.DRAFT,
+        db_index=True,
+    )
+
+    # SHA-256 and size of the generated redacted PDF.
+    output_checksum = models.CharField(
+        _("output checksum"),
+        max_length=64,
+        blank=True,
+        default="",
+    )
+    output_size = models.PositiveBigIntegerField(
+        _("output size"),
+        null=True,
+        blank=True,
+    )
+
+    # Result of the post-generation content/security verification.
+    verification = models.JSONField(
+        _("verification report"),
+        null=True,
+        blank=True,
+    )
+
+    error = models.TextField(
+        _("error"),
+        blank=True,
+        default="",
+    )
+
+    prepared_by = models.ForeignKey(
+        User,
+        blank=True,
+        null=True,
+        related_name="redaction_copies_prepared",
+        on_delete=models.SET_NULL,
+        verbose_name=_("prepared by"),
+    )
+
+    reviewed_by = models.ForeignKey(
+        User,
+        blank=True,
+        null=True,
+        related_name="redaction_copies_reviewed",
+        on_delete=models.SET_NULL,
+        verbose_name=_("reviewed by"),
+    )
+    reviewed_at = models.DateTimeField(
+        _("reviewed at"),
+        blank=True,
+        null=True,
+    )
+    review_note = models.CharField(
+        _("review note"),
+        max_length=500,
+        blank=True,
+        default="",
+    )
+
+    created = models.DateTimeField(
+        _("created"),
+        default=timezone.now,
+        db_index=True,
+        blank=True,
+        editable=False,
+    )
+    updated = models.DateTimeField(
+        _("updated"),
+        auto_now=True,
+        editable=False,
+    )
+
+    class Meta:
+        ordering = ("-created",)
+        verbose_name = _("redaction copy")
+        verbose_name_plural = _("redaction copies")
+
+    def __str__(self):
+        return f"Redaction copy #{self.pk} for {self.document.title} ({self.status})"
+
+    @property
+    def storage_dir(self) -> Path:
+        return Path(settings.MEDIA_ROOT) / "redactions" / str(self.document_id)
+
+    @property
+    def storage_path(self) -> Path:
+        return self.storage_dir / f"redaction-{self.pk}.pdf"
+
+    @property
+    def file_exists(self) -> bool:
+        return self.storage_path.is_file()
+
+    @property
+    def is_approved(self) -> bool:
+        return self.status == self.Status.APPROVED
+
+    def is_servable(self) -> bool:
+        """
+        Whether this exact copy may be served through a share link.
+
+        Approval alone is not enough: the artifact must exist and its checksum
+        must match the verified one.  The public share path never falls back to
+        the original/archive file when any of these conditions fails.
+        """
+        return (
+            self.status == self.Status.APPROVED
+            and bool(self.output_checksum)
+            and self.file_exists
+        )
+
+
 class ShareLink(SoftDeleteModel):
     class FileVersion(models.TextChoices):
         ARCHIVE = ("archive", _("Archive"))
         ORIGINAL = ("original", _("Original"))
+        REDACTION = ("redaction", _("Redacted copy"))
 
     created = models.DateTimeField(
         _("created"),
@@ -702,6 +878,18 @@ class ShareLink(SoftDeleteModel):
         max_length=50,
         choices=FileVersion.choices,
         default=FileVersion.ARCHIVE,
+    )
+
+    # For file_version="redaction" links, the exact approved RedactionCopy
+    # bound to this link.  Switching a link to another approved copy updates
+    # this field; archive/original links leave it NULL.
+    redaction_copy = models.ForeignKey(
+        RedactionCopy,
+        blank=True,
+        null=True,
+        related_name="share_links",
+        on_delete=models.SET_NULL,
+        verbose_name=_("redaction copy"),
     )
 
     owner = models.ForeignKey(

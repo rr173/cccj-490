@@ -53,6 +53,12 @@ dependencies = [
   "ocrmypdf~=16.10.0",
   "pathvalidate~=3.3.1",
   "pdf2image~=1.17.0",
+  # PDF redaction workflow (documents.redaction): rasterise + black blocks and
+  # independent post-generation verification of the delivered PDF.
+  "pikepdf>=9.0",
+  "pillow>=10.0",
+  "pymupdf>=1.26",
+  "pypdf>=4.0",
   "psycopg-pool",
   "python-dateutil~=2.9.0",
   "python-dotenv~=1.1.0",
@@ -197,6 +203,12 @@ lint.per-file-ignores.".github/scripts/*.py" = [
   "E501",
   "INP001",
   "SIM117",
+]
+# Standalone call examples (CLI scripts with intentional stdout output)
+lint.per-file-ignores."examples/*.py" = [
+  "E501",
+  "INP001",
+  "T201",
 ]
 # Docker specific
 lint.per-file-ignores."docker/rootfs/usr/local/bin/wait-for-redis.py" = [

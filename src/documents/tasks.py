@@ -78,6 +78,33 @@ def index_reindex(*, progress_bar_disable=False):
 
 
 @shared_task
+def generate_redaction_copy(copy_id: int):
+    """
+    Background generation/verification of a redaction copy artifact.
+
+    The HTTP prepare path currently runs the same service synchronously so
+    callers get an immediate draft; this task is the queueable entry point for
+    large documents or retry workflows.  A failure marks the copy ``failed``;
+    it can never be approved or served, and nothing falls back to the original.
+    """
+    from documents.models import RedactionCopy
+    from documents.redaction_service import generate_copy_artifact
+
+    try:
+        copy = RedactionCopy.objects.get(pk=copy_id)
+    except RedactionCopy.DoesNotExist:
+        logger.warning("Redaction copy %s not found for background generation", copy_id)
+        return {"copy_id": copy_id, "status": "missing"}
+
+    try:
+        generate_copy_artifact(copy)
+    except Exception as exc:
+        logger.exception("Background redaction generation for copy %s failed", copy_id)
+        return {"copy_id": copy_id, "status": "failed", "error": str(exc)}
+    return {"copy_id": copy_id, "status": copy.status}
+
+
+@shared_task
 def train_classifier(*, scheduled=True):
     task = PaperlessTask.objects.create(
         type=PaperlessTask.TaskType.SCHEDULED_TASK

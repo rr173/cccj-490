@@ -9,6 +9,7 @@ from documents.models import Document
 from documents.models import DocumentType
 from documents.models import Note
 from documents.models import PaperlessTask
+from documents.models import RedactionCopy
 from documents.models import SavedView
 from documents.models import SavedViewFilterRule
 from documents.models import ShareLink
@@ -161,13 +162,53 @@ class NotesAdmin(GuardedModelAdmin):
 
 
 class ShareLinksAdmin(GuardedModelAdmin):
-    list_display = ("created", "expiration", "document")
-    list_filter = ("created", "expiration", "owner")
+    list_display = (
+        "created",
+        "expiration",
+        "document",
+        "file_version",
+        "redaction_copy",
+    )
+    list_filter = ("created", "expiration", "owner", "file_version")
     list_display_links = ("created",)
-    raw_id_fields = ("document",)
+    raw_id_fields = ("document", "redaction_copy")
 
     def get_queryset(self, request):  # pragma: no cover
         return super().get_queryset(request).select_related("document__correspondent")
+
+
+class RedactionCopyAdmin(GuardedModelAdmin):
+    list_display = (
+        "id",
+        "document",
+        "source_kind",
+        "status",
+        "prepared_by",
+        "reviewed_by",
+        "reviewed_at",
+        "created",
+    )
+    list_filter = ("status", "source_kind", "created", "reviewed_at")
+    list_display_links = ("id", "document")
+    raw_id_fields = ("document", "prepared_by", "reviewed_by")
+    readonly_fields = (
+        "source_checksum",
+        "output_checksum",
+        "output_size",
+        "spec",
+        "verification",
+        "error",
+        "created",
+        "updated",
+        "reviewed_at",
+    )
+
+    def get_queryset(self, request):  # pragma: no cover
+        return (
+            super()
+            .get_queryset(request)
+            .select_related("document", "prepared_by", "reviewed_by")
+        )
 
 
 class CustomFieldsAdmin(GuardedModelAdmin):
@@ -201,6 +242,7 @@ admin.site.register(StoragePath, StoragePathAdmin)
 admin.site.register(PaperlessTask, TaskAdmin)
 admin.site.register(Note, NotesAdmin)
 admin.site.register(ShareLink, ShareLinksAdmin)
+admin.site.register(RedactionCopy, RedactionCopyAdmin)
 admin.site.register(CustomField, CustomFieldsAdmin)
 admin.site.register(CustomFieldInstance, CustomFieldInstancesAdmin)
 

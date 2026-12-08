@@ -61,6 +61,14 @@
                     <div class="alert alert-danger" role="alert">
                     {% translate "Share link has expired." %}
                     </div>
+                {% elif request.GET.sharelink_revoked %}
+                    <div class="alert alert-danger" role="alert">
+                    {% translate "This share link has been revoked or the document is no longer available." %}
+                    </div>
+                {% elif request.GET.sharelink_unavailable %}
+                    <div class="alert alert-danger" role="alert">
+                    {% translate "The shared redacted copy is temporarily unavailable." %}
+                    </div>
                 {% endif %}
 
                 {% block form_content %}
